@@ -1,0 +1,67 @@
+name: Build MIX AURA VST3 (Windows x64)
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache JUCE
+        uses: actions/cache@v4
+        with:
+          path: build/_deps
+          key: juce-8.0.4-${{ runner.os }}
+
+      - name: Configure (Visual Studio 2022, x64)
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+
+      - name: Build VST3 (Release)
+        run: cmake --build build --config Release --target MixAura_VST3 --parallel
+
+      - name: Build Standalone (Release)
+        run: cmake --build build --config Release --target MixAura_Standalone --parallel
+
+      - name: Check VST3 bundle
+        shell: pwsh
+        run: |
+          $bundle = "build/MixAura_artefacts/Release/VST3/MIX AURA.vst3"
+          $dll = "$bundle/Contents/x86_64-win/MIX AURA.vst3"
+          if (!(Test-Path $bundle -PathType Container)) { Write-Error "Pasta MIX AURA.vst3 nao foi gerada"; exit 1 }
+          if (!(Test-Path $dll)) { Write-Error "VST3 nao foi gerado"; exit 1 }
+          Get-Item $dll | Format-List Name, Length
+
+      - name: Package VST3 ZIP
+        shell: pwsh
+        run: |
+          $bundle = "build/MixAura_artefacts/Release/VST3/MIX AURA.vst3"
+          $zip = "build/MIX-AURA-VST3-Windows-x64.zip"
+          Compress-Archive -Path $bundle -DestinationPath $zip -CompressionLevel Optimal -Force
+          if (!(Test-Path $zip -PathType Leaf) -or (Get-Item $zip).Length -eq 0) {
+            Write-Error "ZIP instalavel do VST3 nao foi gerado"
+            exit 1
+          }
+          Get-Item $zip | Format-List Name, Length
+
+      - name: Upload installable VST3 ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: MIX-AURA-VST3-Windows-x64-ZIP
+          path: build/MIX-AURA-VST3-Windows-x64.zip
+          if-no-files-found: error
+
+      - name: Upload VST3
+        uses: actions/upload-artifact@v4
+        with:
+          name: MIX-AURA-VST3-Windows-x64
+          path: build/MixAura_artefacts/Release/VST3/
+
+      - name: Upload Standalone
+        uses: actions/upload-artifact@v4
+        with:
+          name: MIX-AURA-Standalone-Windows-x64
+          path: build/MixAura_artefacts/Release/Standalone/
