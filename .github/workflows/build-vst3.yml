@@ -5,6 +5,9 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   windows:
     runs-on: windows-2022
@@ -26,26 +29,56 @@ jobs:
       - name: Build Standalone (Release)
         run: cmake --build build --config Release --target MixAura_Standalone --parallel
 
-      - name: Check VST3 bundle
+      - name: Validate VST3 bundle and x64 binary
         shell: pwsh
         run: |
-          $bundle = "build/MixAura_artefacts/Release/VST3/MIX AURA.vst3"
-          $dll = "$bundle/Contents/x86_64-win/MIX AURA.vst3"
-          if (!(Test-Path $bundle -PathType Container)) { Write-Error "Pasta MIX AURA.vst3 nao foi gerada"; exit 1 }
-          if (!(Test-Path $dll)) { Write-Error "VST3 nao foi gerado"; exit 1 }
-          Get-Item $dll | Format-List Name, Length
+          $bundle = Join-Path $PWD "build/MixAura_artefacts/Release/VST3/MIX AURA.vst3"
+          $contents = Join-Path $bundle "Contents"
+          $dll = Join-Path $contents "x86_64-win/MIX AURA.vst3"
+          if (!(Test-Path $bundle -PathType Container)) { throw "VST3 bundle was not generated: $bundle" }
+          if (!(Test-Path $contents -PathType Container)) { throw "VST3 Contents folder is missing: $contents" }
+          if (!(Test-Path $dll -PathType Leaf)) { throw "VST3 module is missing: $dll" }
+          $stream = [System.IO.File]::OpenRead($dll)
+          try {
+            $reader = [System.IO.BinaryReader]::new($stream)
+            if ($reader.ReadUInt16() -ne 0x5A4D) { throw "VST3 module is not a valid Windows PE file: $dll" }
+            $stream.Position = 0x3c
+            $peOffset = $reader.ReadInt32()
+            $stream.Position = $peOffset
+            if ($reader.ReadUInt32() -ne 0x00004550) { throw "VST3 module has an invalid PE signature: $dll" }
+            $machine = $reader.ReadUInt16()
+            if ($machine -ne 0x8664) { throw ("VST3 module is not x64 (PE machine 0x{0:X4})" -f $machine) }
+          } finally { $stream.Dispose() }
+          Get-Item $dll | Format-List FullName, Length
+          Get-ChildItem $bundle -Recurse -File | Select-Object FullName, Length
 
-      - name: Package VST3 ZIP
+      - name: Package and verify installable VST3 ZIP
         shell: pwsh
         run: |
-          $bundle = "build/MixAura_artefacts/Release/VST3/MIX AURA.vst3"
-          $zip = "build/MIX-AURA-VST3-Windows-x64.zip"
-          Compress-Archive -Path $bundle -DestinationPath $zip -CompressionLevel Optimal -Force
-          if (!(Test-Path $zip -PathType Leaf) -or (Get-Item $zip).Length -eq 0) {
-            Write-Error "ZIP instalavel do VST3 nao foi gerado"
-            exit 1
-          }
-          Get-Item $zip | Format-List Name, Length
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $bundle = Join-Path $PWD "build/MixAura_artefacts/Release/VST3/MIX AURA.vst3"
+          $stage = Join-Path $PWD "build/vst3-zip-stage"
+          $zip = Join-Path $PWD "build/MIX-AURA-VST3-Windows-x64.zip"
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Path $stage | Out-Null
+          Copy-Item -LiteralPath $bundle -Destination $stage -Recurse
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          # The archive has exactly one top-level folder: MIX AURA.vst3.
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($stage, $zip, [System.IO.Compression.CompressionLevel]::Optimal, $false)
+          $archive = [System.IO.Compression.ZipFile]::OpenRead($zip)
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName.Replace('\\', '/') })
+            $prefix = 'MIX AURA.vst3/'
+            if (-not ($entries | Where-Object { $_ -eq 'MIX AURA.vst3/Contents/' })) { throw "ZIP is missing the MIX AURA.vst3/Contents/ folder" }
+            if (-not ($entries | Where-Object { $_ -eq 'MIX AURA.vst3/Contents/x86_64-win/MIX AURA.vst3' })) { throw "ZIP is missing the x64 VST3 module" }
+            if ($entries | Where-Object { $_ -notlike "$prefix*" }) { throw "ZIP contains files outside the single MIX AURA.vst3 top-level folder" }
+            if ($entries | Where-Object { $_ -like 'MIX AURA.vst3/MIX AURA.vst3/*' }) { throw "ZIP contains a duplicated nested MIX AURA.vst3 folder" }
+            $expected = @(Get-ChildItem $bundle -Recurse -File | ForEach-Object { 'MIX AURA.vst3/' + $_.FullName.Substring($bundle.Length + 1).Replace('\\', '/') })
+            $missing = @($expected | Where-Object { $_ -notin $entries })
+            if ($missing.Count -gt 0) { throw "ZIP is missing bundle file(s): $($missing -join ', ')" }
+          } finally { $archive.Dispose() }
+          if (!(Test-Path $zip -PathType Leaf) -or (Get-Item $zip).Length -eq 0) { throw "Installable VST3 ZIP was not created" }
+          Get-Item $zip | Format-List FullName, Length
 
       - name: Upload installable VST3 ZIP
         uses: actions/upload-artifact@v4
@@ -54,14 +87,16 @@ jobs:
           path: build/MIX-AURA-VST3-Windows-x64.zip
           if-no-files-found: error
 
-      - name: Upload VST3
+      - name: Upload VST3 bundle
         uses: actions/upload-artifact@v4
         with:
           name: MIX-AURA-VST3-Windows-x64
-          path: build/MixAura_artefacts/Release/VST3/
+          path: build/MixAura_artefacts/Release/VST3/MIX AURA.vst3/
+          if-no-files-found: error
 
       - name: Upload Standalone
         uses: actions/upload-artifact@v4
         with:
           name: MIX-AURA-Standalone-Windows-x64
           path: build/MixAura_artefacts/Release/Standalone/
+          if-no-files-found: error
