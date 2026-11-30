@@ -39,7 +39,7 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     const juce::File out (argc > 1 ? argv[1] : juce::File::getSpecialLocation (juce::File::tempDirectory).getFullPathName());
-    if (out.createDirectory() != juce::Result::ok && ! out.isDirectory())
+    if (out.createDirectory().failed() && ! out.isDirectory())
     {
         std::cerr << "FALHA: não foi possível criar a pasta de capturas: " << out.getFullPathName() << "\n";
         return 1;
