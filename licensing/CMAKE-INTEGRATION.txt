@@ -1,0 +1,6 @@
+# Add after `juce_add_plugin(MixAura ...)` and before target_link_libraries:
+include(cmake/LicenseIntegration.cmake)
+
+# Windows build of licensing verifier uses CNG (bcrypt.dll, system component).
+# Configure production builds with -DMIXAURA_LICENSE_PUBLIC_KEY_FILE=path/to/public.pem.
+# Private keys must never be supplied to CMake or included in artifacts.

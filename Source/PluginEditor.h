@@ -10,7 +10,7 @@ class MixAuraContent : public juce::Component
 {
 public:
     explicit MixAuraContent (MixAuraProcessor&);
-    int layoutFor (int width);              // devolve a altura necessária
+    int layoutFor (int width);
     void paint (juce::Graphics&) override;
     void resized() override { layoutFor (getWidth()); }
 
@@ -18,6 +18,7 @@ public:
     mixaura::ui::MixButton power { "ON", mixaura::ui::MixButton::power }, gear { "AJUSTES", mixaura::ui::MixButton::ghost },
         resetBtn { "ZERAR", mixaura::ui::MixButton::ghost }, info { "AJUDA", mixaura::ui::MixButton::ghost };
     mixaura::ui::MixButton magicBtn { juce::String::fromUTF8 ("MÁGICA"), mixaura::ui::MixButton::fire }, cleanBtn { "CLEAN", mixaura::ui::MixButton::clean };
+    juce::TextButton licenseButton { "LICENÇA" };
     mixaura::ui::DragonHero hero;
     mixaura::ui::VocalPanel vocal;
     mixaura::ui::GlobalPanel global;
@@ -37,10 +38,10 @@ public:
     void paint (juce::Graphics&) override;
     void paintOverChildren (juce::Graphics&) override;
     void resized() override;
-
 private:
     void timerCallback() override;
     void lookChanged();
+    void showLicenseActivation();
     MixAuraProcessor& proc;
     mixaura::ui::MixLookAndFeel lnf;
     juce::TooltipWindow tooltips { this, 600 };
