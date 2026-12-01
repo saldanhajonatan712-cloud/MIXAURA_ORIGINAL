@@ -1,11 +1,14 @@
-# CMake project root is unchanged. License validation is Windows CNG backed.
-set(MIXAURA_LICENSE_PUBLIC_KEY_FILE "" CACHE FILEPATH "Path to the production RSA SubjectPublicKeyInfo PEM (public key only)")
-set(MIXAURA_PUBLIC_KEY_PEM "" )
+# License verifier integration. Only a public key is accepted here; never pass a private key.
+set(MIXAURA_LICENSE_PUBLIC_KEY_FILE "" CACHE FILEPATH "Production RSA SubjectPublicKeyInfo PEM file (public key only)")
+set(MIXAURA_PUBLIC_KEY_PEM "")
 if(MIXAURA_LICENSE_PUBLIC_KEY_FILE)
     if(NOT EXISTS "${MIXAURA_LICENSE_PUBLIC_KEY_FILE}")
         message(FATAL_ERROR "MIXAURA_LICENSE_PUBLIC_KEY_FILE does not exist")
     endif()
     file(READ "${MIXAURA_LICENSE_PUBLIC_KEY_FILE}" MIXAURA_PUBLIC_KEY_PEM)
+    if(NOT MIXAURA_PUBLIC_KEY_PEM MATCHES "BEGIN PUBLIC KEY" OR MIXAURA_PUBLIC_KEY_PEM MATCHES "PRIVATE KEY")
+        message(FATAL_ERROR "Expected a public SubjectPublicKeyInfo PEM, never a private key")
+    endif()
 endif()
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
 configure_file(Source/licensing/LicensePublicKey.h.in "${CMAKE_CURRENT_BINARY_DIR}/generated/LicensePublicKey.h" @ONLY)

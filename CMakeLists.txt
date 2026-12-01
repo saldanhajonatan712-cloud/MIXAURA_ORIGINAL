@@ -4,11 +4,9 @@ project(MIX_AURA VERSION 1.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")   # runtime estático: o .vst3 não depende de DLLs do Visual C++
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-# ---------------------------------------------------------------------------
-# JUCE: usa a pasta ./JUCE se existir (submódulo/cópia local); senão baixa a 8.0.4 automaticamente
-# ---------------------------------------------------------------------------
+# JUCE: use local checkout if present, otherwise fetch the pinned release.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/JUCE/CMakeLists.txt")
     add_subdirectory(JUCE)
 else()
@@ -25,8 +23,8 @@ juce_add_plugin(MixAura
     COMPANY_NAME "MIX AURA"
     COMPANY_WEBSITE "https://mixaura.app"
     BUNDLE_ID "com.mixaura.dragon"
-    PLUGIN_MANUFACTURER_CODE Mxau          # 4 caracteres, 1ª maiúscula — identificador do fabricante
-    PLUGIN_CODE MxAd                       # identificador único do plugin
+    PLUGIN_MANUFACTURER_CODE Mxau
+    PLUGIN_CODE MxAd
     DESCRIPTION "MIX AURA - Professional Vocal Processing (Dragao)"
     FORMATS VST3 Standalone
     VST3_CATEGORIES Fx Dynamics EQ Reverb
@@ -37,6 +35,10 @@ juce_add_plugin(MixAura
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
     VST3_AUTO_MANIFEST FALSE)
+
+# Adds CNG RSA-PSS validation and embeds only the public key. Private keys are not
+# read by this build and must remain in the server's secret manager.
+include(cmake/LicenseIntegration.cmake)
 
 juce_add_binary_data(MixAuraAssets SOURCES
     Resources/dragon.jpg
@@ -82,9 +84,6 @@ target_link_libraries(MixAura
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
 
-# ---------------------------------------------------------------------------
-# Testes offline do motor (opcional): cmake -DMIXAURA_BUILD_TESTS=ON
-# ---------------------------------------------------------------------------
 option(MIXAURA_BUILD_TESTS "Compilar testes offline do motor" OFF)
 if(MIXAURA_BUILD_TESTS)
     juce_add_console_app(MixAuraTests PRODUCT_NAME "MixAuraTests")
