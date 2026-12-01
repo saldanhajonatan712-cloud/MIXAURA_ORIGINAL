@@ -1,0 +1,408 @@
+name: MIX AURA — Controlled Windows x64 Validation
+
+# Manual only. Protected-environment reviewers are configured in repository Settings,
+# not in YAML. The repository variable below is an admin attestation; it is not itself
+# proof of reviewer configuration. If it is unset, the workflow fails closed.
+on:
+  workflow_dispatch:
+    inputs:
+      reference_sha:
+        description: "Full 40-character SHA; must equal the branch HEAD at validation and build time"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mixaura-controlled-build
+  cancel-in-progress: false
+
+jobs:
+  validate_request:
+    name: Verify branch, exact SHA, and approval setup
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.validate.outputs.sha }}
+      short_sha: ${{ steps.validate.outputs.short_sha }}
+    steps:
+      - name: Create a request report directory before any report upload
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p build/reports
+          cat > build/reports/REQUEST-STATUS.txt <<'EOF'
+          REQUEST=STARTED
+          BRANCH=build/windows-vst3-zip
+          FULL_SHA=NOT_VALIDATED
+          APPROVAL_CONFIGURATION=NOT_VALIDATED
+          EOF
+
+      - name: Check out authorized branch head
+        uses: actions/checkout@v4
+        with:
+          ref: build/windows-vst3-zip
+          fetch-depth: 0
+
+      - name: Require this workflow dispatch to originate on the authorized branch
+        shell: bash
+        env:
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_REF" != "refs/heads/build/windows-vst3-zip" ]]; then
+            echo "Dispatch ref must be refs/heads/build/windows-vst3-zip, got: $EVENT_REF" >&2
+            exit 1
+          fi
+
+      - name: Match the full input SHA to the exact current branch HEAD
+        id: validate
+        shell: bash
+        env:
+          INPUT_SHA: ${{ inputs.reference_sha }}
+        run: |
+          set -euo pipefail
+          sha="$(printf '%s' "$INPUT_SHA" | tr '[:upper:]' '[:lower:]')"
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "reference_sha must be exactly 40 hexadecimal characters" >&2
+            exit 1
+          fi
+          checked_out="$(git rev-parse HEAD)"
+          remote_head="$(git ls-remote origin refs/heads/build/windows-vst3-zip | cut -f1)"
+          if [[ -z "$remote_head" || "$checked_out" != "$remote_head" || "$sha" != "$remote_head" ]]; then
+            echo "SHA mismatch: input=$sha checkout=$checked_out remote_head=$remote_head" >&2
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "short_sha=${sha:0:12}" >> "$GITHUB_OUTPUT"
+          printf 'REQUEST=SHA_VALIDATED\nBRANCH=build/windows-vst3-zip\nFULL_SHA=%s\n' "$sha" > build/reports/REQUEST-STATUS.txt
+
+      - name: Fail closed unless repository approval policy was configured by an administrator
+        shell: bash
+        env:
+          APPROVAL_GATE_CONFIGURED: ${{ vars.MIXAURA_APPROVAL_GATE_CONFIGURED }}
+        run: |
+          set -euo pipefail
+          if [[ "$APPROVAL_GATE_CONFIGURED" != "true" ]]; then
+            echo "Repository variable MIXAURA_APPROVAL_GATE_CONFIGURED=true is required. Configure the protected environment with required reviewers in Settings > Environments first; YAML cannot create reviewer rules." >&2
+            printf 'APPROVAL_CONFIGURATION=NOT_CONFIGURED\n' >> build/reports/REQUEST-STATUS.txt
+            exit 1
+          fi
+          printf 'APPROVAL_CONFIGURATION=ADMIN_ATTESTED_CONFIGURED\n' >> build/reports/REQUEST-STATUS.txt
+
+      - name: Record immutable build identity
+        if: always()
+        shell: bash
+        env:
+          REQUEST_SHA: ${{ steps.validate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p build/reports
+          cat > build/reports/BUILD-IDENTITY.txt <<EOF
+          Branch: build/windows-vst3-zip
+          Reference SHA: ${REQUEST_SHA:-NOT_VALIDATED}
+          Run ID: ${{ github.run_id }}
+          Attempt: ${{ github.run_attempt }}
+          Workflow ref: ${{ github.workflow_ref }}
+          Event: workflow_dispatch
+          JUCE commit: 51d11a2be6d5c97ccf12b4e5e827006e19f0555a
+          EOF
+
+      - name: Upload request and identity logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MIX-AURA-request-${{ steps.validate.outputs.short_sha || 'unvalidated' }}-${{ github.run_id }}
+          path: build/reports/**
+          if-no-files-found: warn
+          retention-days: 90
+
+  windows_distribution:
+    name: Clean x64 build and fail-closed validation
+    needs: validate_request
+    if: needs.validate_request.result == 'success'
+    runs-on: windows-2022
+    environment:
+      name: mixaura-production-approval
+    env:
+      MIXAURA_BRANCH: build/windows-vst3-zip
+      MIXAURA_SHA: ${{ needs.validate_request.outputs.sha }}
+      JUCE_SHA: 51d11a2be6d5c97ccf12b4e5e827006e19f0555a
+    steps:
+      - name: Check out only the validated immutable source SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate_request.outputs.sha }}
+          fetch-depth: 1
+
+      - name: Reconfirm branch HEAD has not moved since approval/validation
+        shell: pwsh
+        run: |
+          $actual = (git rev-parse HEAD).Trim()
+          $remote = (git ls-remote origin refs/heads/build/windows-vst3-zip | ForEach-Object { ($_ -split '\s+')[0] }).Trim()
+          if ($actual -ne $env:MIXAURA_SHA -or $remote -ne $env:MIXAURA_SHA) {
+            throw "Branch head changed after validation: checkout=$actual remote=$remote requested=$env:MIXAURA_SHA"
+          }
+
+      - name: Prepare isolated, clean build and report directories
+        shell: pwsh
+        run: |
+          if (Test-Path build) { Remove-Item build -Recurse -Force }
+          New-Item -ItemType Directory -Force -Path build/reports, build/gui-snapshots, build/validation, build/deps | Out-Null
+          @(
+            "BRANCH=$env:MIXAURA_BRANCH",
+            "COMMIT=$env:MIXAURA_SHA",
+            "JUCE_COMMIT=$env:JUCE_SHA",
+            'COMPILE=NOT_RUN',
+            'DSP_PARAMETER_COVERAGE=NOT_VALIDATED_BY_CURRENT_TEST_SOURCE',
+            'HOST_VST3=NOT_VALIDATED',
+            'FL_STUDIO=NOT_VALIDATED'
+          ) | Set-Content build/reports/STATUS.txt -Encoding ascii
+
+      - name: Fetch and verify immutable JUCE source revision
+        shell: pwsh
+        run: |
+          $source = Join-Path $PWD 'build/deps/JUCE'
+          git init $source
+          if ($LASTEXITCODE -ne 0) { throw 'git init JUCE failed' }
+          git -C $source remote add origin https://github.com/juce-framework/JUCE.git
+          if ($LASTEXITCODE -ne 0) { throw 'JUCE remote setup failed' }
+          git -C $source fetch --depth 1 origin $env:JUCE_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Fetching pinned JUCE commit failed' }
+          git -C $source checkout --detach FETCH_HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Checking out pinned JUCE commit failed' }
+          $actual = (git -C $source rev-parse HEAD).Trim()
+          if ($actual -ne $env:JUCE_SHA) { throw "JUCE pin mismatch: expected $env:JUCE_SHA, got $actual" }
+          if (!(Test-Path (Join-Path $source 'CMakeLists.txt'))) { throw 'Pinned JUCE CMakeLists.txt missing' }
+          "JUCE_CHECKOUT=$actual" | Add-Content build/reports/STATUS.txt
+
+      - name: Configure Visual Studio 2022 x64 with pinned JUCE and tests enabled
+        shell: pwsh
+        run: |
+          $juce = (Resolve-Path build/deps/JUCE).Path
+          cmake -S . -B build/cmake -G 'Visual Studio 17 2022' -A x64 -DMIXAURA_BUILD_TESTS=ON "-DFETCHCONTENT_SOURCE_DIR_JUCE=$juce"
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed' }
+          'CONFIGURE=PASS' | Add-Content build/reports/STATUS.txt
+
+      - name: Compile plugin, standalone, DSP tests, and snapshot test
+        id: compile
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          cmake --build build/cmake --config Release --target MixAura_VST3 MixAura_Standalone MixAuraTests MixAuraSnapshot --parallel *> build/reports/build.log
+          $code = $LASTEXITCODE
+          "COMPILE_EXIT=$code" | Add-Content build/reports/STATUS.txt
+          Get-Content build/reports/build.log
+          if ($code -ne 0) { exit $code }
+
+      - name: Run existing DSP and factory-preset test suite
+        id: dsp
+        if: steps.compile.outcome == 'success'
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $exe = Get-ChildItem build/cmake -Filter MixAuraTests.exe -Recurse -File | Select-Object -First 1
+          if ($null -eq $exe) { throw 'MixAuraTests.exe missing' }
+          & $exe.FullName *> build/reports/dsp-presets.log
+          $code = $LASTEXITCODE
+          "DSP_PRESETS_EXIT=$code" | Set-Content build/reports/dsp-presets.status -Encoding ascii
+          Get-Content build/reports/dsp-presets.log
+          if ($code -ne 0) { exit $code }
+
+      - name: Run standalone editor snapshot smoke test (not host validation)
+        id: snapshots
+        if: steps.compile.outcome == 'success'
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $exe = Get-ChildItem build/cmake -Filter MixAuraSnapshot.exe -Recurse -File | Select-Object -First 1
+          if ($null -eq $exe) { throw 'MixAuraSnapshot.exe missing' }
+          & $exe (Resolve-Path build/gui-snapshots) *> build/reports/snapshot.log
+          $code = $LASTEXITCODE
+          "SNAPSHOT_EXIT=$code" | Set-Content build/reports/snapshot.status -Encoding ascii
+          Get-Content build/reports/snapshot.log
+          if ($code -ne 0) { exit $code }
+
+      - name: Validate snapshots exist and are non-empty
+        id: snapshot_files
+        if: always()
+        shell: pwsh
+        run: |
+          $ok = $true
+          foreach ($name in 'ui-padrao.png','ui-azul-gelo.png') {
+            $path = Join-Path build/gui-snapshots $name
+            if (!(Test-Path $path -PathType Leaf) -or (Get-Item $path).Length -lt 10000) { $ok = $false }
+          }
+          if ($ok) { 'SNAPSHOT_FILES=PASS' | Set-Content build/reports/snapshot-files.status -Encoding ascii }
+          else { 'SNAPSHOT_FILES=FAIL' | Set-Content build/reports/snapshot-files.status -Encoding ascii; throw 'Missing or suspiciously small snapshot file(s)' }
+
+      - name: Validate VST3 bundle, PE x64, and imports
+        id: binary
+        if: steps.compile.outcome == 'success'
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $bundle = Resolve-Path 'build/cmake/MixAura_artefacts/Release/VST3/MIX AURA.vst3'
+          $dll = Join-Path $bundle 'Contents/x86_64-win/MIX AURA.vst3'
+          if (!(Test-Path $dll -PathType Leaf)) { throw 'VST3 module missing' }
+          $bytes = [System.IO.File]::ReadAllBytes($dll)
+          if ($bytes.Length -lt 0x40 -or $bytes[0] -ne 0x4d -or $bytes[1] -ne 0x5a) { throw 'Missing MZ signature' }
+          $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+          if ($pe -lt 0 -or $pe + 24 -ge $bytes.Length -or [BitConverter]::ToUInt32($bytes, $pe) -ne 0x00004550) { throw 'Invalid PE header' }
+          if ([BitConverter]::ToUInt16($bytes, $pe + 4) -ne 0x8664) { throw 'VST3 is not PE x64' }
+
+          $dumpbin = Get-ChildItem "$env:ProgramFiles(x86)\Microsoft Visual Studio\2022" -Filter dumpbin.exe -Recurse -File -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\Hostx64\\x64\\dumpbin\.exe$' } | Select-Object -First 1
+          if ($null -eq $dumpbin) { throw 'dumpbin.exe not found; DLL dependency check cannot run' }
+          $dump = & $dumpbin.FullName /nologo /dependents $dll 2>&1
+          $dumpCode = $LASTEXITCODE
+          $dumpText = $dump | Out-String
+          $dumpText | Set-Content build/reports/dumpbin-dependents.txt -Encoding ascii
+          if ($dumpCode -ne 0 -or $dumpText -match 'Error:' ) { throw 'dumpbin dependency analysis failed' }
+          $dllNames = @([regex]::Matches($dumpText, '(?im)^\s*([A-Za-z0-9_.+-]+\.dll)\s*$') | ForEach-Object { $_.Groups[1].Value.ToLowerInvariant() } | Sort-Object -Unique)
+          if ($dllNames.Count -eq 0) { throw 'No imported DLL dependencies were parsed; refusing to assume success' }
+          $system32 = Join-Path $env:SystemRoot 'System32'
+          $unresolved = @($dllNames | Where-Object {
+            ($_ -notmatch '^(api-ms-win-|ext-ms-win-)') -and !(Test-Path (Join-Path $system32 $_) -PathType Leaf)
+          })
+          @(
+            'DIRECT_IMPORTS:', ($dllNames | ForEach-Object { "  $_" }),
+            'UNRESOLVED_OR_NON_SYSTEM_IMPORTS:', ($unresolved | ForEach-Object { "  $_" })
+          ) | Set-Content build/reports/DLL-DEPENDENCIES.txt -Encoding ascii
+          if ($unresolved.Count -gt 0) { throw "Unresolved/non-system DLL imports: $($unresolved -join ', ')" }
+          'DLL_DEPENDENCIES=PASS_SYSTEM_OR_APISET_RESOLVED' | Set-Content build/reports/dependencies.status -Encoding ascii
+          'VST3_PE_X64=PASS' | Set-Content build/reports/binary.status -Encoding ascii
+
+      - name: Verify embedded byte payloads and decode source assets
+        id: embedded
+        if: steps.compile.outcome == 'success'
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -AssemblyName System.Drawing.Design
+          $dll = Resolve-Path 'build/cmake/MixAura_artefacts/Release/VST3/MIX AURA.vst3/Contents/x86_64-win/MIX AURA.vst3'
+          $binary = [System.IO.File]::ReadAllBytes($dll)
+          $assets = @(
+            @{ Path='Resources/dragon.jpg'; Kind='image' },
+            @{ Path='Resources/Cinzel-Bold.ttf'; Kind='font' },
+            @{ Path='Resources/Manrope-SemiBold.ttf'; Kind='font' },
+            @{ Path='Resources/Manrope-ExtraBold.ttf'; Kind='font' },
+            @{ Path='Resources/JetBrainsMono.ttf'; Kind='font' }
+          )
+          $results = @()
+          foreach ($asset in $assets) {
+            $path = Resolve-Path $asset.Path
+            $data = [System.IO.File]::ReadAllBytes($path)
+            $embedded = $false
+            for ($i = 0; $i -le $binary.Length - $data.Length; $i++) {
+              $same = $true
+              for ($j = 0; $j -lt $data.Length; $j++) { if ($binary[$i + $j] -ne $data[$j]) { $same = $false; break } }
+              if ($same) { $embedded = $true; break }
+            }
+            if (-not $embedded) { $results += "FAIL embedded bytes: $($asset.Path)"; continue }
+            if ($asset.Kind -eq 'image') {
+              $stream = [System.IO.MemoryStream]::new($data, $false)
+              try { $image = [System.Drawing.Image]::FromStream($stream, $true, $true); if ($image.Width -lt 1 -or $image.Height -lt 1) { throw 'Invalid image dimensions' }; $image.Dispose() }
+              finally { $stream.Dispose() }
+            } else {
+              if ($data.Length -lt 12 -or -not (([Text.Encoding]::ASCII.GetString($data,0,4) -eq 'OTTO') -or ([BitConverter]::ToUInt32($data,0) -eq 0x00010000))) { throw "Invalid sfnt signature: $($asset.Path)" }
+              $pin = [Runtime.InteropServices.GCHandle]::Alloc($data, [Runtime.InteropServices.GCHandleType]::Pinned)
+              $fonts = [System.Drawing.Text.PrivateFontCollection]::new()
+              try { $fonts.AddMemoryFont($pin.AddrOfPinnedObject(), $data.Length); if ($fonts.Families.Count -lt 1) { throw "Font could not be loaded: $($asset.Path)" } }
+              finally { $fonts.Dispose(); $pin.Free() }
+            }
+            $results += "PASS embedded and decoded: $($asset.Path)"
+          }
+          $results | Set-Content build/reports/EMBEDDED-RESOURCES.txt -Encoding ascii
+          $results | ForEach-Object { Write-Host $_ }
+          if ($results | Where-Object { $_ -like 'FAIL*' }) { throw 'One or more resources are not embedded' }
+          'EMBEDDED_RESOURCE_BYTES_AND_SOURCE_DECODING=PASS' | Set-Content build/reports/resources.status -Encoding ascii
+
+      - name: Verify ZIP by clean extraction and exact file-set comparison
+        id: package
+        if: steps.compile.outcome == 'success'
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $bundle = Resolve-Path 'build/cmake/MixAura_artefacts/Release/VST3/MIX AURA.vst3'
+          $zip = Join-Path $PWD 'build/MIX-AURA.zip'
+          $stage = Join-Path $PWD 'build/package-stage'
+          $extract = Join-Path $PWD 'build/package-extract-clean'
+          foreach ($dir in @($stage,$extract)) { if (Test-Path $dir) { Remove-Item $dir -Recurse -Force }; New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+          if (Test-Path $zip) { Remove-Item $zip -Force }
+          Copy-Item -LiteralPath $bundle -Destination $stage -Recurse
+          [System.IO.Compression.ZipFile]::CreateFromDirectory($stage,$zip,[System.IO.Compression.CompressionLevel]::Optimal,$false)
+          [System.IO.Compression.ZipFile]::ExtractToDirectory($zip,$extract)
+          $root = Join-Path $extract 'MIX AURA.vst3'
+          if (!(Test-Path $root -PathType Container)) { throw 'Extracted bundle root missing' }
+          $expected = @(Get-ChildItem $bundle -Recurse -File | ForEach-Object { [System.IO.Path]::GetRelativePath($bundle,$_.FullName).Replace('\','/') } | Sort-Object)
+          $actual = @(Get-ChildItem $root -Recurse -File | ForEach-Object { [System.IO.Path]::GetRelativePath($root,$_.FullName).Replace('\','/') } | Sort-Object)
+          $missing = @($expected | Where-Object { $_ -notin $actual })
+          $extra = @($actual | Where-Object { $_ -notin $expected })
+          if ($missing.Count -or $extra.Count) { throw "ZIP file-set mismatch. Missing=$($missing -join ',') Extra=$($extra -join ',')" }
+          $module = Join-Path $root 'Contents/x86_64-win/MIX AURA.vst3'
+          if (!(Test-Path $module -PathType Leaf)) { throw 'Extracted x64 module missing' }
+          $bundleHash = (Get-FileHash $module -Algorithm SHA256).Hash.ToLowerInvariant()
+          $zipHash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          @("$bundleHash  MIX AURA.vst3/Contents/x86_64-win/MIX AURA.vst3", "$zipHash  MIX-AURA.zip") | Set-Content build/reports/SHA256SUMS.txt -Encoding ascii
+          'ZIP_EXTRACTED_FILESET=PASS' | Set-Content build/reports/package.status -Encoding ascii
+
+      - name: Report test coverage and mandatory unvalidated host checks
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build/reports | Out-Null
+          @(
+            "BRANCH=$env:MIXAURA_BRANCH",
+            "COMMIT=$env:MIXAURA_SHA",
+            "RUN_ID=${{ github.run_id }}",
+            "COMPILE=$('${{ steps.compile.outcome }}')",
+            "DSP_PRESETS=$('${{ steps.dsp.outcome }}')",
+            "SNAPSHOT_STANDALONE=$('${{ steps.snapshots.outcome }}')",
+            'INDIVIDUAL_DSP_PARAMETER_EFFECT=NOT_VALIDATED_BY_EXISTING_TEST_SOURCE',
+            'HOST_VST3_EDITOR=NOT_VALIDATED_NO_HOST_TEST_HARNESS',
+            'FL_STUDIO=NOT_VALIDATED_NOT_RUN',
+            'VISUAL_CONTROL_INVENTORY=NOT_VALIDATED_SNAPSHOT_TEST_DOES_NOT_ASSERT_EACH_CONTROL'
+          ) | Set-Content build/reports/VALIDATION-STATUS.txt -Encoding ascii
+
+      - name: Fail closed; do not distribute while required checks lack evidence
+        if: always()
+        shell: pwsh
+        run: |
+          $failures = @()
+          if ('${{ steps.compile.outcome }}' -ne 'success') { $failures += 'compile' }
+          foreach ($status in @('dsp-presets.status','snapshot.status','snapshot-files.status','binary.status','dependencies.status','resources.status','package.status')) {
+            $path = Join-Path build/reports $status
+            if (!(Test-Path $path)) { $failures += "missing evidence: $status" }
+          }
+          # The repository's current tests do not independently prove every parameter-to-DSP effect,
+          # each visual control, or host/FL Studio editor rendering. This gate intentionally blocks release.
+          $failures += 'individual DSP control-effect tests are not implemented in the authorized source test suite'
+          $failures += 'host VST3 and FL Studio GUI validation require an external host and have not run'
+          $failures | Set-Content build/reports/RELEASE-BLOCKERS.txt -Encoding ascii
+          throw ('Distribution not approved. ' + ($failures -join '; '))
+
+      - name: Upload logs, statuses, and captures (never imply release approval)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MIX-AURA-audit-${{ needs.validate_request.outputs.short_sha }}-${{ github.run_id }}
+          path: |
+            build/reports/**
+            build/gui-snapshots/*.png
+          if-no-files-found: warn
+          retention-days: 90
+
+      - name: Upload distribution only when every required validation is proven
+        if: false
+        uses: actions/upload-artifact@v4
+        with:
+          name: MIX-AURA-x64-${{ needs.validate_request.outputs.short_sha }}-${{ github.run_id }}
+          path: |
+            build/cmake/MixAura_artefacts/Release/VST3/MIX AURA.vst3/**
+            build/MIX-AURA.zip
+            build/reports/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 90
