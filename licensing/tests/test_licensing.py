@@ -51,6 +51,12 @@ class LicensingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.issue(exp=True)
 
+    def test_invalid_clock_rejected(self):
+        for now in (True, -1, "1000"):
+            with self.subTest(now=now):
+                self.assertEqual(license_core.validate_license(self.issue(), self.public, now=now).reason,
+                                 "invalid_clock")
+
     def test_machine_binding(self):
         self.assertEqual(license_core.validate_license(self.issue(machine="device-a"), self.public,
             now=1001, machine_id="device-b").reason, "machine_mismatch")

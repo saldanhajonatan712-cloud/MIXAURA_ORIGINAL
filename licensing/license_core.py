@@ -20,6 +20,7 @@ from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
 PRODUCT = "com.mixaura.dragon"
 MAX_TOKEN_LENGTH = 16_384
+PSS_SALT_LENGTH = hashes.SHA256().digest_size
 
 
 def _b64(data: bytes) -> str:
@@ -72,7 +73,7 @@ def issue_license(*, expires_at: int, machine_id: str | None = None,
               "issued_at": issued, "expires_at": expires_at, "machine_id": machine_id}
     payload = canonical_json(claims)
     signature = _private_key().sign(payload, padding.PSS(mgf=padding.MGF1(hashes.SHA256()),
-        salt_length=padding.PSS.MAX_LENGTH), hashes.SHA256())
+        salt_length=PSS_SALT_LENGTH), hashes.SHA256())
     return _b64(payload) + "." + _b64(signature)
 
 
@@ -88,6 +89,8 @@ def validate_license(token: str, public_pem: bytes, *, now: int | None = None,
                       revoked_ids: set[str] | None = None) -> Validation:
     if not isinstance(token, str) or len(token) > MAX_TOKEN_LENGTH or token.count(".") != 1:
         return Validation(False, "malformed")
+    if now is not None and (type(now) is not int or now < 0):
+        return Validation(False, "invalid_clock")
     try:
         payload_part, signature_part = token.split(".")
         payload, signature = _unb64(payload_part), _unb64(signature_part)
@@ -99,7 +102,7 @@ def validate_license(token: str, public_pem: bytes, *, now: int | None = None,
             return Validation(False, "invalid_public_key")
         try:
             key.verify(signature, payload, padding.PSS(mgf=padding.MGF1(hashes.SHA256()),
-                salt_length=padding.PSS.MAX_LENGTH), hashes.SHA256())
+                salt_length=PSS_SALT_LENGTH), hashes.SHA256())
         except InvalidSignature:
             return Validation(False, "invalid_signature")
         current = int(time.time() if now is None else now)
