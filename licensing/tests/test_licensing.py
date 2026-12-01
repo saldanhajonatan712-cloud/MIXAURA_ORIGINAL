@@ -14,7 +14,6 @@ class LicensingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.private, cls.public = license_core.generate_key_pair()
-        cls.public_key = serialization.load_pem_public_key(cls.public)
 
     def issue(self, *, exp=2000, machine=None):
         old = os.environ.get("MIXAURA_RSA_PRIVATE_KEY_PEM")
@@ -38,8 +37,19 @@ class LicensingTests(unittest.TestCase):
         altered = license_core._b64(b'{"v":1}') + "." + sig
         self.assertFalse(license_core.validate_license(altered, self.public, now=1001).valid)
 
+    def test_malformed_tokens_rejected(self):
+        for token in ("", "a", "a.b.c", "!!.!!!!", "a. b", "a." + "A" * 17000):
+            with self.subTest(token=token[:20]):
+                self.assertFalse(license_core.validate_license(token, self.public, now=1001).valid)
+
     def test_expired_license_rejected(self):
         self.assertEqual(license_core.validate_license(self.issue(exp=1000), self.public, now=1000).reason, "expired")
+
+    def test_invalid_expiry_rejected_at_issue(self):
+        with self.assertRaises(ValueError):
+            self.issue(exp=999)
+        with self.assertRaises(ValueError):
+            self.issue(exp=True)
 
     def test_machine_binding(self):
         self.assertEqual(license_core.validate_license(self.issue(machine="device-a"), self.public,
@@ -54,7 +64,8 @@ class LicensingTests(unittest.TestCase):
 
     def test_wrong_public_key_rejected(self):
         _, other_public = license_core.generate_key_pair()
-        self.assertFalse(license_core.validate_license(self.issue(), other_public, now=1001).valid)
+        self.assertEqual(license_core.validate_license(self.issue(), other_public, now=1001).reason,
+                         "invalid_signature")
 
     def test_password_hash_and_verification(self):
         encoded = hash_password("a-long-test-password-not-a-secret")
