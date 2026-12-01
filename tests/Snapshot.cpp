@@ -39,7 +39,8 @@ int main (int argc, char** argv)
 {
     juce::ScopedJuceInitialiser_GUI init;
     const juce::File out (argc > 1 ? argv[1] : juce::File::getSpecialLocation (juce::File::tempDirectory).getFullPathName());
-    if (out.createDirectory().failed() && ! out.isDirectory())
+    const auto directoryResult = out.createDirectory();
+    if (! directoryResult.wasOk() && ! out.isDirectory())
     {
         std::cerr << "FALHA: não foi possível criar a pasta de capturas: " << out.getFullPathName() << "\n";
         return 1;
@@ -118,7 +119,7 @@ int main (int argc, char** argv)
         stream.truncate();
         if (! png.writeImageToStream (image, stream))
         {
-            std::cerr << "FALHA: erro ao gravar PNG: " << name << "\n";
+            std::cerr << "FALHA: erro ao gravar captura: " << name << "\n";
             return false;
         }
         return hasVisibleUiPixels (image, name);
