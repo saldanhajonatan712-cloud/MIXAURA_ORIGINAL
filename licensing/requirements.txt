@@ -1,0 +1,2 @@
+# Licensing foundation (server-side only)
+cryptography>=42.0,<46
