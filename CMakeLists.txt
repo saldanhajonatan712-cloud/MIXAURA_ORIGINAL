@@ -4,11 +4,8 @@ project(MIX_AURA VERSION 1.4.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")   # runtime estático: o .vst3 não depende de DLLs do Visual C++
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
-# ---------------------------------------------------------------------------
-# JUCE: usa a pasta ./JUCE se existir (submódulo/cópia local); senão baixa a 8.0.4 automaticamente
-# ---------------------------------------------------------------------------
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/JUCE/CMakeLists.txt")
     add_subdirectory(JUCE)
 else()
@@ -25,8 +22,8 @@ juce_add_plugin(MixAura
     COMPANY_NAME "MIX AURA"
     COMPANY_WEBSITE "https://mixaura.app"
     BUNDLE_ID "com.mixaura.dragon"
-    PLUGIN_MANUFACTURER_CODE Mxau          # 4 caracteres, 1ª maiúscula — identificador do fabricante
-    PLUGIN_CODE MxAd                       # identificador único do plugin
+    PLUGIN_MANUFACTURER_CODE Mxau
+    PLUGIN_CODE MxAd
     DESCRIPTION "MIX AURA - Professional Vocal Processing (Dragao)"
     FORMATS VST3 Standalone
     VST3_CATEGORIES Fx Dynamics EQ Reverb
@@ -60,32 +57,16 @@ target_sources(MixAura PRIVATE
     Source/gui/Panels.cpp)
 
 target_include_directories(MixAura PRIVATE Source)
-
 target_compile_definitions(MixAura PUBLIC
-    JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
-    JUCE_VST3_CAN_REPLACE_VST2=0
-    JUCE_DISPLAY_SPLASH_SCREEN=0
-    JUCE_REPORT_APP_USAGE=0)
-
+    JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0
+    JUCE_DISPLAY_SPLASH_SCREEN=0 JUCE_REPORT_APP_USAGE=0)
 if(MSVC)
     target_compile_options(MixAura PRIVATE /utf-8 /W3)
 endif()
+target_link_libraries(MixAura PRIVATE MixAuraAssets juce::juce_audio_utils juce::juce_dsp
+    PUBLIC juce::juce_recommended_config_flags juce::juce_recommended_lto_flags juce::juce_recommended_warning_flags)
 
-target_link_libraries(MixAura
-    PRIVATE
-        MixAuraAssets
-        juce::juce_audio_utils
-        juce::juce_dsp
-    PUBLIC
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_lto_flags
-        juce::juce_recommended_warning_flags)
-
-# ---------------------------------------------------------------------------
-# Testes offline do motor (opcional): cmake -DMIXAURA_BUILD_TESTS=ON
-# ---------------------------------------------------------------------------
-option(MIXAURA_BUILD_TESTS "Compilar testes offline do motor" OFF)
+option(MIXAURA_BUILD_TESTS "Build offline tests" OFF)
 if(MIXAURA_BUILD_TESTS)
     juce_add_console_app(MixAuraTests PRODUCT_NAME "MixAuraTests")
     target_sources(MixAuraTests PRIVATE tests/EngineTest.cpp
@@ -95,6 +76,10 @@ if(MIXAURA_BUILD_TESTS)
     target_include_directories(MixAuraTests PRIVATE Source)
     target_compile_definitions(MixAuraTests PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JucePlugin_Name="MIX AURA")
     target_link_libraries(MixAuraTests PRIVATE MixAuraAssets juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags)
+
+    juce_add_console_app(MixAuraDspHelpersTests PRODUCT_NAME "MixAuraDspHelpersTests")
+    target_sources(MixAuraDspHelpersTests PRIVATE tests/DspHelpersTest.cpp)
+    target_link_libraries(MixAuraDspHelpersTests PRIVATE juce::juce_dsp juce::juce_recommended_config_flags)
 
     juce_add_console_app(MixAuraSnapshot PRODUCT_NAME "MixAuraSnapshot")
     get_target_property(_mx_src MixAuraTests SOURCES)
