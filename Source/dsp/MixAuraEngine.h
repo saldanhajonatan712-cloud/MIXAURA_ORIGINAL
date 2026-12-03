@@ -71,7 +71,6 @@ private:
         for (auto& [k, v] : ptr) if (std::strcmp (k, id) == 0) return v->load (std::memory_order_relaxed);
         return 0.0f;
     }
-    // parâmetros lidos na taxa de controle (ponteiros diretos)
     std::atomic<float> *pClean = nullptr, *pGateOn = nullptr, *pGateThr = nullptr, *pCleanGate = nullptr, *pDeesser = nullptr,
                        *pCleanLow = nullptr, *pCleanHigh = nullptr, *pCleanReso = nullptr, *pCleanDepth = nullptr;
     struct Designed { double f = -1, q = -1, g = -1e9; int type = -1; };
@@ -87,43 +86,37 @@ private:
     double sr = 48000; int maxBlock = 512, latency = 0;
     std::atomic<float> bpmInUse { 120 };
 
-    // filtros (mono)
     dsp::Biquad hpf, eq[kNumBands], tone[6], reso, deess, sibBand, delayLp, revToneL, revToneR;
     dsp::Smooth hpfF, eqF[kNumBands], eqG[kNumBands], eqQ[kNumBands], toneG[6];
     dsp::Smooth resoF, resoG, resoQ, deessG;
     int eqType[kNumBands] {};
 
-    // dinâmica
     dsp::Compressor comp, masterComp;
     dsp::Smooth compMakeup, masterMakeup;
     float gateEnv = 0, sibEnv = 0, gateGain = 1, gateHoldSamples = 0; bool gateOpenState = true;
     float limGr = 0, limAtt = 0, limRel = 0; int limLook = 0; dsp::DelayLine limDlL, limDlR;
 
-    // saturações
     dsp::Smooth cleanWet, cleanDry, cleanOut, satWet, satDry, satK;
     std::unique_ptr<juce::dsp::Oversampling<float>> osSat, osClip;
 
-    // espaço
     dsp::DelayLine sideDl, delayDl, chorusDl, preDl, dryDlL, dryDlR;
     dsp::Smooth sideGain, delayTime, delayFb, delayWet, preDelay, revWet, chorusWet, lfoDepth;
     double lfoPhase = 0;
     juce::dsp::Convolution reverb { juce::dsp::Convolution::NonUniform { 256 } };
     std::atomic<float> wantedDecay { 1.8f }; float loadedDecay = -1;
 
-    // saída
     dsp::Smooth masterGain, outGain, wetGain, bypassGain, ceiling, revToneF;
     float safety = 1; int duckPhase = 0; float duckPos = 0; std::atomic<bool> duckRequest { false };
 
-    // análise de ressonâncias (CLEAN)
     static constexpr int resoOrder = 12, resoSize = 1 << resoOrder;
     juce::dsp::FFT resoFft { resoOrder };
     juce::dsp::WindowingFunction<float> resoWin { (size_t) resoSize, juce::dsp::WindowingFunction<float>::blackman, false };
     std::vector<float> resoRing, resoWork, resoSmooth; int resoPos = 0, resoHop = 0;
     float resoDbNow = 0, resoHzNow = 0;
 
-    // buffers de trabalho
     juce::AudioBuffer<float> mono, stereo, revBuf, dryBuf;
     int ctrlCounter = 0;
+    int filterUpdateCounter = 0; // expensive trigonometric filter-design work is rate-limited
     float inPk = 0, outPk = 0; double outSq = 0; int meterN = 0;
 };
 } // namespace mixaura
